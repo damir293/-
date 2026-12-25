@@ -1,0 +1,322 @@
+name: laws
+on: [push, workflow_dispatch]
+jobs:
+  jar:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Write mod files
+        run: |
+          function Save($path, $text) {
+            New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+            Set-Content -Path $path -Value $text -Encoding utf8
+          }
+          Save laws/datapack/data/laws/dimension/void.json @'
+          {"type":"laws:void","generator":{"type":"minecraft:flat","settings":{"biome":"minecraft:the_void","features":false,"lakes":false,"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":3}],"structure_overrides":{}}}}
+          '@
+          Save laws/datapack/data/laws/dimension_type/void.json @'
+          {"ambient_light":0.1,"bed_works":false,"coordinate_scale":1.0,"effects":"minecraft:overworld","fixed_time":6000,"has_ceiling":false,"has_raids":false,"has_skylight":true,"height":256,"infiniburn":"#minecraft:infiniburn_overworld","logical_height":256,"min_y":-64,"monster_spawn_block_light_limit":0,"monster_spawn_light_level":{"type":"minecraft:uniform","min_inclusive":0,"max_inclusive":7},"natural":false,"piglin_safe":false,"respawn_anchor_works":false,"ultrawarm":false}
+          '@
+          Save laws/datapack/pack.mcmeta @'
+          {"pack":{"pack_format":48,"description":"Laws of Reality: тестовое измерение void"}}
+          '@
+          Save laws/src/main/java/dev/laws/AnomalyBlock.java @'
+          package dev.laws;
+
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.core.GlobalPos;
+          import net.minecraft.world.level.Level;
+          import net.minecraft.world.level.block.Block;
+          import net.minecraft.world.level.block.state.BlockBehaviour;
+          import net.minecraft.world.level.block.state.BlockState;
+
+          public class AnomalyBlock extends Block {
+              public AnomalyBlock(BlockBehaviour.Properties properties) {
+                  super(properties);
+              }
+
+              @Override
+              protected void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean moved) {
+                  super.onPlace(state, level, pos, oldState, moved);
+                  if (!level.isClientSide()) {
+                      AnomalyEvents.TRACKED.add(GlobalPos.of(level.dimension(), pos));
+                  }
+              }
+
+              @Override
+              protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moved) {
+                  if (!state.is(newState.getBlock()) && !level.isClientSide()) {
+                      AnomalyEvents.TRACKED.remove(GlobalPos.of(level.dimension(), pos));
+                  }
+                  super.onRemove(state, level, pos, newState, moved);
+              }
+          }
+          '@
+          Save laws/src/main/java/dev/laws/AnomalyEvents.java @'
+          package dev.laws;
+
+          import java.util.HashSet;
+          import java.util.Iterator;
+          import java.util.Set;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.core.GlobalPos;
+          import net.minecraft.server.level.ServerLevel;
+          import net.minecraft.world.entity.Entity;
+          import net.minecraft.world.entity.Mob;
+          import net.minecraft.world.entity.item.ItemEntity;
+          import net.minecraft.world.phys.AABB;
+          import net.minecraft.world.phys.Vec3;
+          import net.neoforged.bus.api.SubscribeEvent;
+          import net.neoforged.neoforge.event.tick.LevelTickEvent;
+
+          public class AnomalyEvents {
+              static final Set<GlobalPos> TRACKED = new HashSet<>();
+              private static final double RADIUS = 6.0;
+              private static final double STRENGTH = 0.06;
+
+              @SubscribeEvent
+              public void onLevelTick(LevelTickEvent.Post event) {
+                  if (!(event.getLevel() instanceof ServerLevel level)) return;
+                  Iterator<GlobalPos> it = TRACKED.iterator();
+                  while (it.hasNext()) {
+                      GlobalPos gp = it.next();
+                      if (!gp.dimension().equals(level.dimension())) continue;
+                      BlockPos pos = gp.pos();
+                      if (!level.isLoaded(pos)) continue;
+                      if (!level.getBlockState(pos).is(LawsOfReality.ANOMALY.get())) {
+                          it.remove();
+                          continue;
+                      }
+                      Vec3 center = Vec3.atCenterOf(pos);
+                      AABB box = new AABB(pos).inflate(RADIUS);
+                      for (Entity e : level.getEntitiesOfClass(Entity.class, box)) {
+                          if (!(e instanceof Mob || e instanceof ItemEntity)) continue;
+                          Vec3 pull = center.subtract(e.position()).normalize().scale(STRENGTH);
+                          e.setDeltaMovement(e.getDeltaMovement().add(pull));
+                      }
+                  }
+              }
+          }
+          '@
+          Save laws/src/main/java/dev/laws/GravitonItem.java @'
+          package dev.laws;
+
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.InteractionResultHolder;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.entity.player.Player;
+          import net.minecraft.world.item.Item;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.level.Level;
+          import net.minecraft.world.phys.AABB;
+
+          public class GravitonItem extends Item {
+              public GravitonItem(Properties properties) {
+                  super(properties);
+              }
+
+              @Override
+              public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+                  if (!level.isClientSide()) {
+                      boolean turnOn = !Physics.isLowGravity(player);
+                      AABB box = player.getBoundingBox().inflate(8);
+                      for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, box)) {
+                          Physics.setLowGravity(e, turnOn);
+                      }
+                      player.displayClientMessage(Component.literal(turnOn ? "Гравитация снижена" : "Гравитация восстановлена"), true);
+                  }
+                  return InteractionResultHolder.sidedSuccess(player.getItemInHand(hand), level.isClientSide());
+              }
+          }
+          '@
+          Save laws/src/main/java/dev/laws/LawsOfReality.java @'
+          package dev.laws;
+
+          import net.minecraft.core.registries.Registries;
+          import net.minecraft.world.item.BlockItem;
+          import net.minecraft.world.item.CreativeModeTabs;
+          import net.minecraft.world.item.Item;
+          import net.minecraft.world.level.block.state.BlockBehaviour;
+          import net.neoforged.bus.api.IEventBus;
+          import net.neoforged.fml.common.Mod;
+          import net.neoforged.neoforge.common.NeoForge;
+          import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+          import net.neoforged.neoforge.registries.DeferredBlock;
+          import net.neoforged.neoforge.registries.DeferredItem;
+          import net.neoforged.neoforge.registries.DeferredRegister;
+
+          @Mod(LawsOfReality.MOD_ID)
+          public class LawsOfReality {
+              public static final String MOD_ID = "laws";
+
+              public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(MOD_ID);
+              public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(MOD_ID);
+
+              public static final DeferredBlock<AnomalyBlock> ANOMALY = BLOCKS.register("anomaly",
+                      () -> new AnomalyBlock(BlockBehaviour.Properties.of().strength(3f).lightLevel(s -> 7)));
+              public static final DeferredItem<BlockItem> ANOMALY_ITEM = ITEMS.registerSimpleBlockItem("anomaly", ANOMALY);
+              public static final DeferredItem<Item> GRAVITON = ITEMS.register("graviton",
+                      () -> new GravitonItem(new Item.Properties().stacksTo(1)));
+              public static final DeferredItem<Item> TIME_CRYSTAL = ITEMS.register("time_crystal",
+                      () -> new TimeCrystalItem(new Item.Properties().stacksTo(1)));
+
+              public LawsOfReality(IEventBus modBus) {
+                  BLOCKS.register(modBus);
+                  ITEMS.register(modBus);
+                  modBus.addListener(this::addToCreativeTab);
+                  NeoForge.EVENT_BUS.register(new AnomalyEvents());
+              }
+
+              private void addToCreativeTab(BuildCreativeModeTabContentsEvent event) {
+                  if (event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES) {
+                      event.accept(ANOMALY_ITEM);
+                      event.accept(GRAVITON);
+                      event.accept(TIME_CRYSTAL);
+                  }
+              }
+          }
+          '@
+          Save laws/src/main/java/dev/laws/Physics.java @'
+          package dev.laws;
+
+          import net.minecraft.resources.ResourceLocation;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+          import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+          import net.neoforged.neoforge.common.NeoForgeMod;
+
+          final class Physics {
+              static final ResourceLocation LOW_GRAVITY =
+                      ResourceLocation.fromNamespaceAndPath(LawsOfReality.MOD_ID, "low_gravity");
+
+              private Physics() {}
+
+              static boolean isLowGravity(LivingEntity e) {
+                  AttributeInstance a = e.getAttribute(NeoForgeMod.ENTITY_GRAVITY.value());
+                  return a != null && a.getModifier(LOW_GRAVITY) != null;
+              }
+
+              static void setLowGravity(LivingEntity e, boolean on) {
+                  AttributeInstance a = e.getAttribute(NeoForgeMod.ENTITY_GRAVITY.value());
+                  if (a == null) return;
+                  a.removeModifier(LOW_GRAVITY);
+                  if (on) {
+                      a.addTransientModifier(new AttributeModifier(LOW_GRAVITY, -0.6,
+                              AttributeModifier.Operation.ADD_MULTIPLIED_BASE));
+                  }
+              }
+          }
+          '@
+          Save laws/src/main/java/dev/laws/TimeCrystalItem.java @'
+          package dev.laws;
+
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.InteractionResultHolder;
+          import net.minecraft.world.effect.MobEffectInstance;
+          import net.minecraft.world.effect.MobEffects;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.entity.player.Player;
+          import net.minecraft.world.item.Item;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.level.Level;
+          import net.minecraft.world.phys.AABB;
+
+          public class TimeCrystalItem extends Item {
+              private static final int DURATION_TICKS = 200; // 10 секунд
+              private static final int COOLDOWN_TICKS = 300;
+
+              public TimeCrystalItem(Properties properties) {
+                  super(properties);
+              }
+
+              @Override
+              public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+                  ItemStack stack = player.getItemInHand(hand);
+                  if (player.getCooldowns().isOnCooldown(this)) {
+                      return InteractionResultHolder.fail(stack);
+                  }
+                  if (!level.isClientSide()) {
+                      AABB box = player.getBoundingBox().inflate(10);
+                      for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, box)) {
+                          if (e == player) continue;
+                          e.addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, DURATION_TICKS, 4));
+                      }
+                      player.getCooldowns().addCooldown(this, COOLDOWN_TICKS);
+                      player.displayClientMessage(Component.literal("Время замедлено на 10 секунд"), true);
+                  }
+                  return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());
+              }
+          }
+          '@
+          Save laws/src/main/resources/META-INF/neoforge.mods.toml @'
+          modLoader="javafml"
+          loaderVersion="[4,)"
+          license="MIT"
+
+          [[mods]]
+          modId="laws"
+          version="1.0.0"
+          displayName="Laws of Reality"
+          description="Гравитон, аномалия и часовой кристалл. Тестовое измерение в датапаке."
+
+          [[dependencies.laws]]
+          modId="neoforge"
+          type="required"
+          versionRange="[21.1,)"
+          ordering="NONE"
+          side="CLIENT"
+
+          [[dependencies.laws]]
+          modId="minecraft"
+          type="required"
+          versionRange="[1.21.1,1.21.2)"
+          ordering="NONE"
+          side="CLIENT"
+          '@
+          Save laws/src/main/resources/assets/laws/blockstates/anomaly.json @'
+          {"variants":{"":{"model":"laws:block/anomaly"}}}
+          '@
+          Save laws/src/main/resources/assets/laws/lang/en_us.json @'
+          {"block.laws.anomaly":"Anomaly","item.laws.graviton":"Graviton","item.laws.time_crystal":"Time Crystal"}
+          '@
+          Save laws/src/main/resources/assets/laws/lang/ru_ru.json @'
+          {"block.laws.anomaly":"Аномалия","item.laws.graviton":"Гравитон","item.laws.time_crystal":"Часовой кристалл"}
+          '@
+          Save laws/src/main/resources/assets/laws/models/block/anomaly.json @'
+          {"parent":"minecraft:block/cube_all","textures":{"all":"minecraft:block/obsidian"}}
+          '@
+          Save laws/src/main/resources/assets/laws/models/item/anomaly.json @'
+          {"parent":"laws:block/anomaly"}
+          '@
+          Save laws/src/main/resources/assets/laws/models/item/graviton.json @'
+          {"parent":"minecraft:item/generated","textures":{"layer0":"minecraft:item/ender_pearl"}}
+          '@
+          Save laws/src/main/resources/assets/laws/models/item/time_crystal.json @'
+          {"parent":"minecraft:item/generated","textures":{"layer0":"minecraft:item/amethyst_shard"}}
+          '@
+          Save laws/src/main/resources/data/laws/loot_table/blocks/anomaly.json @'
+          {"type":"minecraft:block","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"laws:anomaly"}]}]}
+          '@
+      - name: Build mod and datapack
+        run: |
+          New-Item -ItemType Directory -Force laws/artifact | Out-Null
+          git clone --depth 1 https://github.com/NeoForgeMDKs/MDK-1.21.1-ModDevGradle laws/mdk
+          Remove-Item -Recurse -Force laws/mdk/src
+          Copy-Item -Recurse laws/src laws/mdk/src
+          (Get-Content laws/mdk/gradle.properties) -replace '^mod_id=.*', 'mod_id=laws' -replace '^mod_group_id=.*', 'mod_group_id=dev.laws' | Set-Content laws/mdk/gradle.properties
+          Compress-Archive -Path laws/datapack/* -DestinationPath laws/artifact/laws-void-datapack.zip -Force
+          Push-Location laws/mdk
+          ./gradlew.bat build
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        with:
+          name: laws
+          path: |
+            laws/mdk/build/libs/*.jar
+            laws/artifact/*.zip
+          if-no-files-found: error
